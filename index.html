@@ -254,15 +254,19 @@ const SB_KEY = 'sb_publishable_4fPCrZdOlNMuvIQ1NPTvAw_q2RkX4g0';
 const SB_TABLE = SB_URL + '/rest/v1/trixie_games';
 const SB_HEADERS = { apikey: SB_KEY, 'Content-Type': 'application/json' };
 
-const RANKS = ['3','4','5','6','7','8','9','10','Kn','D','K'];
-const WILD = ['Treor','Fyror','Femmor','Sexor','Sjuor','Åttor','Nior','Tior','Knektar','Damer','Kungar'];
-// One game: 3 cards up to 13, a halfway scoreboard, then 12 back down to 3 (21 deals).
-const CARDS = [3,4,5,6,7,8,9,10,11,12,13,12,11,10,9,8,7,6,5,4,3];
+const RANKS = ['3','4','5','6','7','8','9','10','Kn','D','K','E'];
+const WILD = ['Treor','Fyror','Femmor','Sexor','Sjuor','Åttor','Nior','Tior','Knektar','Damer','Kungar','Ess'];
+// One game: 3 cards up to 14, a halfway scoreboard, then 13 back down to 3 (23 deals).
+const CARDS = [3,4,5,6,7,8,9,10,11,12,13,14,13,12,11,10,9,8,7,6,5,4,3];
+// Games finished before the ace deal was added turned at 13 cards (21 deals).
+const OLD_CARDS = [3,4,5,6,7,8,9,10,11,12,13,12,11,10,9,8,7,6,5,4,3];
 const TOTAL = CARDS.length;
-const HALF = 10; // index of the 13-card deal
+const HALF = 11; // index of the 14-card deal
+const cardsFor = (rounds, finished) => finished && rounds.length === OLD_CARDS.length ? OLD_CARDS : CARDS;
+const dirOf = (cards, r) => { const h = (cards.length - 1) / 2; return r < h ? '↑ uppåt' : r === h ? 'vändpunkt' : '↓ nedåt'; };
 const rankOf = r => RANKS[CARDS[r] - 3];
 const wildOf = r => WILD[CARDS[r] - 3];
-const cardLabel = r => CARDS[r] + (r > HALF ? ' ↓' : '');
+const cardLabel = (cards, r) => cards[r] + (r > (cards.length - 1) / 2 ? ' ↓' : '');
 const KEY = 'trixie-game-v1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -280,6 +284,11 @@ function normalize(s) {
   if (s.draftOut === undefined) s.draftOut = null;
   if (s.edit === undefined) s.edit = null;
   if (s.phase !== 'setup' && !s.gameId) s.gameId = newId();
+  // paused at the old halfway point (13 cards): carry on with the 14-card deal
+  if (s.phase === 'half' && s.rounds.length <= HALF) {
+    s.round = s.rounds.length; s.dealer = (s.dealer + 1) % s.players.length;
+    s.draft = s.players.map(() => ''); s.draftOut = null; s.sel = 0; s.phase = 'play';
+  }
   return s;
 }
 let state = freshState();
@@ -368,7 +377,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 const n = () => state.players.length;
 const sumCols = (rounds, count) => Array.from({ length: count }, (_, i) => rounds.reduce((a, r) => a + (r[i] || 0), 0));
 const totals = () => sumCols(state.rounds, n());
-const decksFor = c => Math.max(2, Math.ceil((c * 13 + 20) / 52));
+const decksFor = c => Math.max(2, Math.ceil((c * 14 + 20) / 52));
 const defName = i => 'Spelare ' + (i + 1);
 const blank = v => v === '' || v == null;
 const toScores = draft => draft.map(v => { const x = parseInt(v, 10); return isNaN(x) ? 0 : x; });
@@ -382,7 +391,8 @@ const wildCard = r => `<div class="wildcard" aria-hidden="true"><span class="r">
 const fmtDate = iso => { try { return new Date(iso).toLocaleDateString('sv-SE', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return ''; } };
 const STAR = '<span class="star" aria-label="gick ut">★</span>';
 
-function roundTable(names, rounds, outs, editable) {
+function roundTable(names, rounds, outs, editable, finished) {
+  const cards = cardsFor(rounds, finished);
   const t = sumCols(rounds, names.length);
   outs = Array.isArray(outs) ? outs : [];
   return `
@@ -390,7 +400,7 @@ function roundTable(names, rounds, outs, editable) {
   <div class="tablewrap">
     <table>
       <thead><tr><th>Kort</th>${names.map(nm => `<th title="${esc(nm)}">${esc(nm)}</th>`).join('')}</tr></thead>
-      <tbody>${rounds.map((r, ri) => `<tr${editable ? ` class="editable" data-act="editdeal" data-i="${ri}" tabindex="0" aria-label="Ändra ${CARDS[ri] != null ? CARDS[ri] + ' kort' : 'giv ' + (ri + 1)}"` : ''}><td>${CARDS[ri] != null ? cardLabel(ri) : ri + 1}</td>${r.map((v, i) => `<td>${v}${outs[ri] === i ? STAR : ''}</td>`).join('')}</tr>`).join('')}</tbody>
+      <tbody>${rounds.map((r, ri) => `<tr${editable ? ` class="editable" data-act="editdeal" data-i="${ri}" tabindex="0" aria-label="Ändra ${cards[ri] != null ? cards[ri] + ' kort' : 'giv ' + (ri + 1)}"` : ''}><td>${cards[ri] != null ? cardLabel(cards, ri) : ri + 1}</td>${r.map((v, i) => `<td>${v}${outs[ri] === i ? STAR : ''}</td>`).join('')}</tr>`).join('')}</tbody>
       <tfoot><tr><td>Summa</td>${t.map(v => `<td>${v}</td>`).join('')}</tr></tfoot>
     </table>
   </div>`;
@@ -438,7 +448,7 @@ function viewSetup() {
   <div id="history" class="stack">${viewStats()}${viewHistory()}</div>
   <section class="panel">
     <h2>Så går spelet</h2>
-    <p class="hint">Man börjar med 3 kort och delar ut ett kort mer varje gång upp till 13. Där visas ställningen halvvägs, och sedan går det tillbaka ner till 3 kort. Jokern är samma valör som antalet kort.</p>
+    <p class="hint">Man börjar med 3 kort och delar ut ett kort mer varje gång upp till 14. Där visas ställningen halvvägs, och sedan går det tillbaka ner till 3 kort. Jokern är samma valör som antalet kort.</p>
     <div class="guide">
       ${RANKS.map((r, i) => `<div class="gcell"><b>${i + 3} kort</b><span>Joker: ${WILD[i].toLowerCase()}</span></div>`).join('')}
     </div>
@@ -451,7 +461,7 @@ function viewRoundBar() {
   <div class="roundbar">
     <div>
       <div class="label">Kort</div>
-      <div class="roundnum">${CARDS[r]} <span class="dir">${r < HALF ? '↑ uppåt' : r === HALF ? 'vändpunkt' : '↓ nedåt'}</span></div>
+      <div class="roundnum">${CARDS[r]} <span class="dir">${dirOf(CARDS, r)}</span></div>
       <div class="roundmeta">Dela ut ${CARDS[r]} kort var</div>
     </div>
     <div class="wildwrap">
@@ -502,13 +512,13 @@ function viewPlay() {
 }
 
 function viewEdit() {
-  const e = state.edit;
+  const e = state.edit, cards = cardsFor(state.rounds, state.phase === 'done');
   return `
   <div class="screen">
     ${viewHeader()}
     <div class="editbar">
       <div class="label">Ändrar en tidigare giv</div>
-      <div class="roundnum">${CARDS[e.ri]} kort <span class="dir">${e.ri < HALF ? '↑ uppåt' : e.ri === HALF ? 'vändpunkt' : '↓ nedåt'}</span></div>
+      <div class="roundnum">${cards[e.ri]} kort <span class="dir">${dirOf(cards, e.ri)}</span></div>
     </div>
     <section class="panel scorepanel">
       <h2>Rätta poängen</h2>
@@ -545,13 +555,13 @@ function viewLeaderboard(forceAll) {
         <span class="ltotal">${o.total}</span>
       </div>`).join('')}
     </div>
-    ${all ? roundTable(state.players.map(p => p.name), R, state.outs, true) : ''}
+    ${all ? roundTable(state.players.map(p => p.name), R, state.outs, true, state.phase === 'done') : ''}
     ${forceAll ? '' : `<button class="btn secondary full" data-act="toggleall" aria-expanded="${all}">${all ? 'Dölj rundorna ▲' : `Visa alla rundor (${R.length}) ▼`}</button>`}
   </section>`;
 }
 
 function viewStats() {
-  const full = history.games.filter(g => Array.isArray(g.rounds) && g.rounds.length === TOTAL && Array.isArray(g.players));
+  const full = history.games.filter(g => Array.isArray(g.rounds) && (g.rounds.length === TOTAL || g.rounds.length === OLD_CARDS.length) && Array.isArray(g.players));
   let body;
   if (history.loading) body = '<p class="hint">Hämtar statistik…</p>';
   else if (!full.length) body = '<p class="hint">Statistiken visas när ni har spelat klart ett helt spel.</p>';
@@ -602,7 +612,7 @@ function viewHistory() {
         <span class="gwin">Vinnare: <b>${esc(g.winner || '')}</b> (${best})</span>
         <span class="gall">${all}</span>
       </button>
-      ${open ? `<div class="gdetail">${roundTable(names, rounds, g.outs, false)}</div>` : ''}
+      ${open ? `<div class="gdetail">${roundTable(names, rounds, g.outs, false, true)}</div>` : ''}
     </div>`; }).join('')}</div>`;
   return `<section class="panel"><h2>Tidigare spel</h2>${body}</section>`;
 }
@@ -616,7 +626,7 @@ function viewDone() {
   <section class="winner">
     <div class="label">${half ? 'Halvvägs – leder' : winners.length > 1 ? 'Delad vinst' : 'Vinnare'}</div>
     <div class="big">${winners.map(w => esc(w.name)).join(' & ')}</div>
-    <div class="hint">${winners[0].total} poäng efter ${half ? '3 till 13 kort' : 'hela vägen upp och ner'}</div>
+    <div class="hint">${winners[0].total} poäng efter ${half ? '3 till 14 kort' : 'hela vägen upp och ner'}</div>
   </section>
   ${viewLeaderboard(true)}
   <div class="row2">
