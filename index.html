@@ -199,6 +199,10 @@ tr.editable:focus { outline: none; }
 tr.editable:focus-visible td { outline: 2px solid var(--accent); outline-offset: -2px; }
 .editbar { background: var(--accent-soft); border-radius: 14px; padding: 12px 16px; }
 .editbar .roundnum { font-size: 1.8rem; margin-top: 2px; }
+.stack:empty { display: none; }
+.resume { flex-direction: column; gap: 2px; padding-block: 10px; }
+.resume span { overflow-wrap: anywhere; }
+.resume small { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 table.stats td:first-child { color: var(--ink); font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
 table.stats tr.top1 td { color: var(--lead); }
@@ -349,8 +353,8 @@ async function flush() {
   saving = false;
   if (again) { again = false; flush(); }
 }
-window.addEventListener('online', () => { if (dirty) flush(); });
-setInterval(() => { if (dirty && !saving) flush(); }, 30000);
+window.addEventListener('online', () => { if (dirty) resend(); });
+setInterval(() => { if (dirty && !saving) resend(); }, 30000);
 
 async function loadHistory() {
   try {
@@ -366,12 +370,91 @@ async function loadHistory() {
   renderHistoryOnly();
 }
 
+/* ---------- same game on several phones: share link, list of ongoing games, and follow changes ---------- */
+let ongoing = [], pulling = false;
+const inGame = () => !!state.gameId && state.phase !== 'setup';
+const validState = s => s && Array.isArray(s.players) && s.players.length >= 2 && Array.isArray(s.rounds) && ['play', 'half', 'done'].includes(s.phase);
+async function fetchGame(id) {
+  const r = await fetch(SB_TABLE + '?select=state&id=eq.' + encodeURIComponent(id), { headers: SB_HEADERS, cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const rows = await r.json();
+  return rows[0] && validState(rows[0].state) ? rows[0].state : null;
+}
+function adopt(remote, id) {
+  state = normalize(remote);
+  state.gameId = id; state.unsynced = false; dirty = false; replaceNext = true;
+  clearTimeout(saveTimer); saveLocal(); setStatus('Sparat online'); render();
+}
+// Fetch the shown game if another phone has changed it. Never touches scores this phone has not sent yet.
+async function pull() {
+  if (pulling || !inGame() || dirty || saving || state.unsynced || document.visibilityState !== 'visible') return;
+  pulling = true;
+  const id = state.gameId, at = state.updatedAt;
+  try {
+    const remote = await fetchGame(id);
+    if (remote && state.gameId === id && state.updatedAt === at && !dirty && !saving && remote.updatedAt !== at) adopt(remote, id);
+  } catch (e) {}
+  pulling = false;
+}
+// Send changes that did not go through earlier. If another phone has played on since, its game wins.
+async function resend() {
+  if (!dirty || saving || !inGame()) return;
+  const id = state.gameId, at = state.updatedAt;
+  let remote;
+  try { remote = await fetchGame(id); } catch (e) { setStatus('Sparat i telefonen', true); return; }
+  if (state.gameId !== id || state.updatedAt !== at || saving) return;
+  if (remote && remote.rounds.length > state.rounds.length) adopt(remote, id); else await flush();
+}
+async function openShared(id) {
+  if (inGame() && state.gameId === id) { pull(); return; }
+  if (inGame() && state.unsynced) {
+    dirty = true; await flush();
+    if (state.unsynced && !confirm('Spelet i den här telefonen är inte sparat online än. Byta spel ändå?')) return;
+  }
+  try {
+    const remote = await fetchGame(id);
+    if (!remote) { alert('Spelet hittades inte.'); return; }
+    adopt(remote, id); wake(); window.scrollTo(0, 0);
+  } catch (e) { alert('Kunde inte hämta spelet. Kontrollera internetanslutningen och försök igen.'); }
+}
+async function loadOngoing() {
+  try {
+    const since = new Date(Date.now() - 7 * 864e5).toISOString();
+    const r = await fetch(SB_TABLE + '?select=id,updated_at,players,rounds&finished=eq.false&updated_at=gte.' + since + '&order=updated_at.desc&limit=30', { headers: SB_HEADERS, cache: 'no-store' });
+    if (!r.ok) return;
+    ongoing = (await r.json()).filter(g => Array.isArray(g.players) && Array.isArray(g.rounds) && g.rounds.length).slice(0, 5);
+    const el = $('#ongoing'); if (el) el.innerHTML = viewOngoing();
+  } catch (e) {}
+}
+function viewOngoing() {
+  if (!ongoing.length) return '';
+  return `
+  <section class="panel">
+    <h2>Pågående spel</h2>
+    <p class="hint">Fortsätt ett spel som startades på en annan telefon.</p>
+    ${ongoing.map(g => `
+    <button class="btn secondary full resume" data-act="resume" data-id="${esc(g.id)}">
+      <span>${g.players.map(esc).join(', ')}</span>
+      <small>${g.rounds.length} av ${TOTAL} rundor · ${esc(fmtTime(g.updated_at))}</small>
+    </button>`).join('')}
+  </section>`;
+}
+const fmtTime = iso => { try { return new Date(iso).toLocaleString('sv-SE', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+let shareText = 'Dela spelet';
+const viewShare = () => `
+  <section class="panel">
+    <h2>Spela på flera telefoner</h2>
+    <p class="hint">Skicka länken till de andra. Då kan de följa ställningen och ta över om den här telefonen dör. Skriv in poäng på en telefon i taget.</p>
+    <button class="btn secondary full" data-act="share">${shareText}</button>
+  </section>`;
+setInterval(pull, 5000);
+
 /* ---------- keep the screen awake while playing ---------- */
 let lock = null;
 async function wake() {
   try { if (!lock && navigator.wakeLock) { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => lock = null); } } catch (e) {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.phase !== 'setup') wake(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; if (state.phase !== 'setup') { wake(); pull(); } else loadOngoing(); });
 
 /* ---------- helpers ---------- */
 const n = () => state.players.length;
@@ -424,6 +507,7 @@ function viewSetup() {
   const s = state.setup, names = s.names;
   return `
   ${viewHeader()}
+  <div id="ongoing" class="stack">${viewOngoing()}</div>
   <section class="panel">
     <h2>Vilka spelar?</h2>
     <p class="hint">Skriv namnen i den ordning ni sitter runt bordet. Utdelningen går vidare i den ordningen.</p>
@@ -507,6 +591,7 @@ function viewPlay() {
     <button class="btn ${confirmSkip ? 'secondary warnbtn' : 'primary'} full nextbtn" data-act="nextround">${confirmSkip ? 'Inga poäng än – tryck igen för att hoppa över' : last ? 'Avsluta spelet' : state.round === HALF ? 'Visa ställningen halvvägs →' : 'Nästa runda →'}</button>
   </div>
   ${viewLeaderboard()}
+  ${viewShare()}
   <div id="history" class="stack">${viewStats()}${viewHistory()}</div>
   ${viewFooter()}`;
 }
@@ -629,6 +714,7 @@ function viewDone() {
     <div class="hint">${winners[0].total} poäng efter ${half ? '3 till 14 kort' : 'hela vägen upp och ner'}</div>
   </section>
   ${viewLeaderboard(true)}
+  ${half ? viewShare() : ''}
   <div class="row2">
     <button class="btn secondary" data-act="editdeal" data-i="${state.rounds.length - 1}">Ändra sista rundan</button>
     ${half
@@ -733,6 +819,14 @@ const actions = {
     state.edit = null; persist(); render(); window.scrollTo(0, 0);
   },
   canceledit() { state.edit = null; persist(); render(); window.scrollTo(0, 0); },
+  resume(_, el) { openShared(el.dataset.id); },
+  async share() {
+    const url = location.origin + location.pathname + '?spel=' + state.gameId;
+    if (dirty) flush();
+    if (navigator.share) { try { await navigator.share({ title: 'Trixie', text: 'Följ vårt Trixie-spel', url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    try { await navigator.clipboard.writeText(url); shareText = 'Länken är kopierad'; render(); setTimeout(() => { shareText = 'Dela spelet'; render(); }, 2500); }
+    catch (e) { prompt('Kopiera länken:', url); }
+  },
   toggleall() { showAll = !showAll; render(); },
   theme() {
     const t = isDark() ? 'light' : 'dark';
@@ -758,7 +852,7 @@ const actions = {
     const names = state.players.map(p => p.name);
     state = freshState(); showAll = false;
     if (names.length >= 2) state.setup.names = names;
-    persist(); render(); window.scrollTo(0, 0);
+    persist(); render(); loadOngoing(); window.scrollTo(0, 0);
   }
 };
 
@@ -795,7 +889,15 @@ document.addEventListener('keydown', e => {
 
 render();
 loadHistory();
-if (state.gameId && state.phase !== 'setup' && state.unsynced) { dirty = true; flush(); }
+const sharedId = new URLSearchParams(location.search).get('spel');
+if (sharedId) window.history.replaceState(null, '', location.pathname);
+(async () => {
+  if (inGame() && state.unsynced) {
+    dirty = true; await resend();
+  }
+  if (sharedId) await openShared(sharedId); else pull();
+  if (!inGame()) loadOngoing();
+})();
 </script>
 </body>
 </html>
