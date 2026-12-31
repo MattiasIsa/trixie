@@ -131,8 +131,10 @@ input, select {
 .wildcard .s { font-size: 1.9rem; }
 
 /* Dealer line */
-.dealer { display: flex; align-items: baseline; gap: 12px; background: var(--accent-soft); border-radius: 14px; padding: 10px 16px; }
+.dealer { width: 100%; text-align: left; display: flex; align-items: baseline; gap: 12px; background: var(--accent-soft); border-radius: 14px; padding: 10px 16px; }
 .dealer .who { font-family: var(--font-display); font-weight: 800; font-size: 1.4rem; line-height: 1.1; overflow-wrap: anywhere; min-width: 0; }
+.dealer .change { margin-left: auto; flex: none; color: var(--accent); font-weight: 700; }
+.dealerpick { display: flex; flex-direction: column; gap: 8px; }
 
 /* This round's scores */
 .slist { display: flex; flex-direction: column; gap: 6px; }
@@ -583,12 +585,16 @@ function viewPlay() {
   <div class="screen">
     ${viewHeader()}
     ${viewRoundBar()}
-    <div class="dealer"><span class="label">Delar ut</span><span class="who">${esc(state.players[state.dealer].name)}</span></div>
+    <button class="dealer" data-act="pickdealer" aria-expanded="${pickingDealer}"><span class="label">Delar ut</span><span class="who">${esc(state.players[state.dealer].name)}</span><span class="change">${pickingDealer ? 'Stäng' : 'Byt'}</span></button>
+    ${pickingDealer ? `<section class="panel dealerpick">
+      <h2>Vem delar ut?</h2>
+      ${state.players.map((p, i) => `<button class="btn ${i === state.dealer ? 'primary' : 'secondary'} full" data-act="setdealer" data-i="${i}" aria-pressed="${i === state.dealer}">${esc(p.name)}</button>`).join('')}
+    </section>` : `
     <section class="panel scorepanel">
       <h2>Poäng, ${CARDS[state.round]} kort</h2>
       ${scoreEntry(state)}
     </section>
-    <button class="btn ${confirmSkip ? 'secondary warnbtn' : 'primary'} full nextbtn" data-act="nextround">${confirmSkip ? 'Inga poäng än – tryck igen för att hoppa över' : last ? 'Avsluta spelet' : state.round === HALF ? 'Visa ställningen halvvägs →' : 'Nästa runda →'}</button>
+    <button class="btn ${confirmSkip ? 'secondary warnbtn' : 'primary'} full nextbtn" data-act="nextround">${confirmSkip ? 'Inga poäng än – tryck igen för att hoppa över' : last ? 'Avsluta spelet' : state.round === HALF ? 'Visa ställningen halvvägs →' : 'Nästa runda →'}</button>`}
   </div>
   ${viewLeaderboard()}
   ${viewShare()}
@@ -739,7 +745,8 @@ function render() {
 /* ---------- actions ---------- */
 const tgt = () => state.edit || state;  // whichever scores the numpad is filling in
 let confirmSkip = false, skipTimer = null;
-function beginRound() { state.draft = state.players.map(() => ''); state.draftOut = null; state.sel = 0; replaceNext = false; state.phase = 'play'; }
+let pickingDealer = false; // the list for changing who deals this round is open
+function beginRound() { pickingDealer = false; state.draft = state.players.map(() => ''); state.draftOut = null; state.sel = 0; replaceNext = false; state.phase = 'play'; }
 function advance(t, i) {
   const nextBlank = t.draft.findIndex((v, k) => k > i && blank(v));
   const anyBlank = t.draft.findIndex(v => blank(v));
@@ -755,6 +762,12 @@ const actions = {
     state.players = s.names.map((v, i) => ({ name: v.trim() || defName(i) }));
     state.dealer = s.dealer; state.round = 0; state.rounds = []; state.outs = []; state.edit = null;
     beginRound(); persist(); render(); wake(); window.scrollTo(0, 0);
+  },
+  pickdealer() { pickingDealer = !pickingDealer; render(); },
+  setdealer(i) {   // only the dealer changes; scores, round and player order stay
+    pickingDealer = false;
+    if (state.players[i] && i !== state.dealer) { state.dealer = i; persist(); }
+    render();
   },
   pick(i) { tgt().sel = i; replaceNext = true; persist(); render(); },
   digit(k) {
